@@ -756,9 +756,15 @@ function chime(state: BarState): void {
 }
 
 // The choice belongs to this browser and thread; progress updates never reopen it.
-function useCollapsed(threadId: string | null): [boolean, (value: boolean) => void] {
+// Until the operator picks one, the block starts folded: opening a chat shows the plan line, not its steps.
+function useCollapsed(threadId: string | null, whenUnset = false): [boolean, (value: boolean) => void] {
   const key = `plan-progress:collapsed:${threadId}`;
-  const read = () => { try { return localStorage.getItem(key) === "true"; } catch { return false; } };
+  const read = () => {
+    try {
+      const saved = localStorage.getItem(key);
+      return saved === null ? whenUnset : saved === "true";
+    } catch { return whenUnset; }
+  };
   const [saved, setSaved] = useState(() => ({ key, value: read() }));
   const value = saved.key === key ? saved.value : read();
   return [value, (next: boolean) => {
@@ -788,7 +794,7 @@ function Banner() {
   const { agents: allAgents, known: agentsKnown } = useAgents(threadId);
   const approvals = useApprovals(threadId);
   const options = useOptions();
-  const [collapsed, setCollapsed] = useCollapsed(threadId);
+  const [collapsed, setCollapsed] = useCollapsed(threadId, true);
   // Keep the other view choices scoped too, without showing a previous thread's hidden list.
   const [view, setView] = useState({ threadId, all: false, hidden: false });
   const showAll = view.threadId === threadId && view.all;
@@ -853,19 +859,23 @@ function Banner() {
   const controls = `pp-plans-${threadId}`;
   const textButton = "min-h-8 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground";
   return (
-    <div className="pp-banner rounded-2xl bg-muted/60 py-0.5">
+    <div className="pp-banner relative mx-1.5 mb-1 flex min-h-0 flex-col rounded-xl bg-surface-raised-solid shadow-lift">
       <style>{STYLE}{BANNER_STYLE}</style>
       {warning && <div role="status" className="px-3 py-2 text-sm text-amber-700 dark:text-amber-400">{warning}</div>}
       {failure?.threadId === threadId && <div role="alert" className="px-3 py-2 text-sm text-red-500">{failure.text}</div>}
       <button type="button" aria-expanded={!collapsed} aria-controls={controls}
         onClick={() => setCollapsed(!collapsed)}
-        className="flex min-h-10 w-full flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-left text-xs text-muted-foreground hover:text-foreground">
-        <span className="font-medium text-foreground">{collapsed ? "▸" : "▾"} Progress · {visible.length}</span>
-        {running > 0 && <span>{running} active</span>}
-        {needsInput > 0 && <span style={{ color: STATE_COLOR.needs_input }}>{needsInput} {needsInput === 1 ? "needs" : "need"} your answer</span>}
-        {errors > 0 && <span style={{ color: STATE_COLOR.error }}>{errors} {errors === 1 ? "error" : "errors"}</span>}
-        {collapsed && hidden.length > 0 && <span>{hidden.length} hidden</span>}
-        {collapsed && shownAgents.length > 0 && <span>Thread agents · {shownAgents.length} · {shownAgents.filter(a => a.state === "running").length} running · {shownAgents.filter(a => a.state === "error").length} errors · {shownAgents.filter(a => a.state === "unknown").length} unknown</span>}
+        className={cn(
+          "flex min-h-10 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-t-[10px] px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-state-hover",
+          !collapsed && "border-b border-border/35",
+        )}>
+        <span className="font-normal">Progress</span>
+        {running > 0 && <span className="text-xs text-muted-foreground">{running} active</span>}
+        {needsInput > 0 && <span className="text-xs" style={{ color: STATE_COLOR.needs_input }}>{needsInput} {needsInput === 1 ? "needs" : "need"} your answer</span>}
+        {errors > 0 && <span className="text-xs" style={{ color: STATE_COLOR.error }}>{errors} {errors === 1 ? "error" : "errors"}</span>}
+        {collapsed && hidden.length > 0 && <span className="text-xs text-muted-foreground">{hidden.length} hidden</span>}
+        {collapsed && shownAgents.length > 0 && <span className="text-xs text-muted-foreground">Thread agents · {shownAgents.length} · {shownAgents.filter(a => a.state === "running").length} running · {shownAgents.filter(a => a.state === "error").length} errors · {shownAgents.filter(a => a.state === "unknown").length} unknown</span>}
+        <span className="ml-auto inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-surface-recessed px-1 text-2xs leading-none tabular-nums text-subtle-foreground">{visible.length}</span>
       </button>
       {(approvals.count > 0 || approvals.incomplete) && <div role="status" className="px-3 py-1 text-xs text-amber-700 dark:text-amber-400">{approvals.count} open approval {approvals.count === 1 ? "request" : "requests"} in this thread and its direct children{approvals.incomplete ? " · some approvals could not be checked" : ""}</div>}
       {!collapsed && shownAgents.length > 0 && <AgentStrips agents={allAgents} now={now} effects={options.effects} threadId={threadId} />}
