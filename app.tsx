@@ -653,6 +653,28 @@ function AgentStrips({ agents, now, effects, threadId }: { agents: Agent[]; now:
   </section>;
 }
 
+/** The fold control, drawn as the native disclosure rows draw it: one chevron, turned while open. */
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+      className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform duration-200", open && "rotate-180")}>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+/** The plugin's own mark, matching the native row icons: lucide list-todo, 16px at 2px stroke. */
+function PlanIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+      className="size-3.5 shrink-0 text-subtle-foreground">
+      <rect x="3" y="5" width="6" height="6" rx="1" />
+      <path d="m3 17 2 2 4-4" />
+      <path d="M13 6h8M13 12h8M13 18h8" />
+    </svg>
+  );
+}
+
 function RowGlyph({ state }: { state: BarState }) {
   const icon = ICON_PATH[state];
   if (icon === undefined) {
@@ -858,24 +880,27 @@ function Banner() {
   const running = bars.filter(bar => bar.state === "running").length;
   const controls = `pp-plans-${threadId}`;
   const textButton = "min-h-8 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground";
+  // The native composer row's meta text (agents count, duration): quiet, tabular, never bold.
+  const meta = "shrink-0 text-2xs tabular-nums text-subtle-foreground";
   return (
-    <div className="pp-banner relative mx-1.5 mb-1 flex min-h-0 flex-col rounded-xl bg-surface-raised-solid shadow-lift">
+    <div className="pp-banner relative mx-1.5 mb-1 flex min-h-0 flex-col rounded-lg border border-border bg-surface-raised-solid">
       <style>{STYLE}{BANNER_STYLE}</style>
       {warning && <div role="status" className="px-3 py-2 text-sm text-amber-700 dark:text-amber-400">{warning}</div>}
       {failure?.threadId === threadId && <div role="alert" className="px-3 py-2 text-sm text-red-500">{failure.text}</div>}
       <button type="button" aria-expanded={!collapsed} aria-controls={controls}
         onClick={() => setCollapsed(!collapsed)}
         className={cn(
-          "flex min-h-10 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-t-[10px] px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-state-hover",
-          !collapsed && "border-b border-border/35",
+          "flex min-h-8 w-full min-w-0 cursor-pointer flex-wrap items-center gap-1.5 rounded-t-lg bg-transparent px-3 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-background/80",
+          !collapsed && "border-b border-border",
         )}>
-        <span className="font-normal">Progress</span>
-        {running > 0 && <span className="text-xs text-muted-foreground">{running} active</span>}
-        {needsInput > 0 && <span className="text-xs" style={{ color: STATE_COLOR.needs_input }}>{needsInput} {needsInput === 1 ? "needs" : "need"} your answer</span>}
-        {errors > 0 && <span className="text-xs" style={{ color: STATE_COLOR.error }}>{errors} {errors === 1 ? "error" : "errors"}</span>}
-        {collapsed && hidden.length > 0 && <span className="text-xs text-muted-foreground">{hidden.length} hidden</span>}
-        {collapsed && shownAgents.length > 0 && <span className="text-xs text-muted-foreground">Thread agents · {shownAgents.length} · {shownAgents.filter(a => a.state === "running").length} running · {shownAgents.filter(a => a.state === "error").length} errors · {shownAgents.filter(a => a.state === "unknown").length} unknown</span>}
-        <span className="ml-auto inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-surface-recessed px-1 text-2xs leading-none tabular-nums text-subtle-foreground">{visible.length}</span>
+        <PlanIcon />
+        <span className="min-w-0 truncate font-medium text-foreground">Progress</span>
+        {running > 0 && <span className={meta}>{running} active</span>}
+        {needsInput > 0 && <span className={meta} style={{ color: STATE_COLOR.needs_input }}>{needsInput} {needsInput === 1 ? "needs" : "need"} your answer</span>}
+        {errors > 0 && <span className={meta} style={{ color: STATE_COLOR.error }}>{errors} {errors === 1 ? "error" : "errors"}</span>}
+        {collapsed && hidden.length > 0 && <span className={meta}>{hidden.length} hidden</span>}
+        {collapsed && shownAgents.length > 0 && <span className={meta}>Thread agents · {shownAgents.length} · {shownAgents.filter(a => a.state === "running").length} running · {shownAgents.filter(a => a.state === "error").length} errors · {shownAgents.filter(a => a.state === "unknown").length} unknown</span>}
+        <span className="ml-auto mr-px flex w-6 shrink-0 items-center justify-center"><Chevron open={!collapsed} /></span>
       </button>
       {(approvals.count > 0 || approvals.incomplete) && <div role="status" className="px-3 py-1 text-xs text-amber-700 dark:text-amber-400">{approvals.count} open approval {approvals.count === 1 ? "request" : "requests"} in this thread and its direct children{approvals.incomplete ? " · some approvals could not be checked" : ""}</div>}
       {!collapsed && shownAgents.length > 0 && <AgentStrips agents={allAgents} now={now} effects={options.effects} threadId={threadId} />}
