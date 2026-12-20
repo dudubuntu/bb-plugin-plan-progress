@@ -9,6 +9,7 @@ import { acceptedHumanRequests, type EvidenceEvent } from "./evidence.ts";
 import {
   assess,
   emptyRecord,
+  isWorkflowThread,
   normalizeConfig,
   normalizeRecord,
   openPlans,
@@ -18,6 +19,7 @@ import {
   softNudgeKey,
   statusOf,
   visibleBars,
+  WORKFLOWS_PLUGIN_ID,
   type SoftNudgeConfig,
   type SoftNudgeRecord,
   type SoftNudgeStatus,
@@ -33,8 +35,8 @@ export interface SoftNudgeOptions {
 }
 
 export interface SoftNudge {
-  /** A root thread turned idle: schedule one check after the delay. */
-  noteIdle(thread: { id: string; parentThreadId: string | null }): void;
+  /** A thread turned idle: schedule one check after the delay (workflow steps and, when off, subthreads excepted). */
+  noteIdle(thread: { id: string; parentThreadId: string | null; originPluginId?: string | null }): void;
   /** A turn started (or is starting): the pending check is pointless. */
   noteActive(threadId: string): void;
   /** Bars changed: cancel a pending check; the next idle decides again. */
@@ -125,9 +127,11 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
     publish(threadId);
   }
 
-  async function scheduleFor(threadId: string, generation: number): Promise<void> {
+  async function scheduleFor(threadId: string, parentThreadId: string | null, originPluginId: string | null, generation: number): Promise<void> {
     const config = normalizeConfig(await options.config());
     if (disposed || !config.enabled || generation !== generations.get(threadId)) return;
+    if (originPluginId === WORKFLOWS_PLUGIN_ID) return;
+    if (parentThreadId !== null && !config.subthreads) return;
     let bars: Bar[];
     try { bars = await options.readBars(threadId); } catch { return; }
     if (disposed || generation !== generations.get(threadId)) return;
@@ -205,8 +209,11 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
     if (disposed || !config.enabled) return;
     let thread: Awaited<ReturnType<typeof bb.sdk.threads.get>>;
     try { thread = await bb.sdk.threads.get({ threadId }); } catch { return; }
-    if (disposed || thread.parentThreadId !== null || thread.archivedAt !== null || thread.deletedAt !== null ||
-        thread.status !== "idle") return;
+    if (disposed || thread.archivedAt !== null || thread.deletedAt !== null || thread.status !== "idle") return;
+    // A workflow step's endings belong to the workflow run; a subthread is
+    // optional. Both are re-checked here, not only when the timer was set.
+    if (isWorkflowThread(thread)) return;
+    if (thread.parentThreadId !== null && !config.subthreads) return;
     if (thread.queuedMessageCount > 0) return;
     let queued: number;
     try { queued = (await bb.sdk.threads.queuedMessages.list({ threadId })).length; } catch { return; }
@@ -233,6 +240,8 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
 
     const record = await load(threadId);
     const inputs = { now: Date.now(), enabled: config.enabled, maxAttempts: config.maxAttempts, threadIdle: true,
+      subthreadAllowed: thread.parentThreadId === null || config.subthreads,
+      workflowOwned: isWorkflowThread(thread),
       queuedMessages: queued, pendingInteractions: interactions, runningChildren: children,
       lastHumanAt: evidence.lastHumanAt, lastManualStopAt: evidence.lastManualStopAt, bars };
     let decision = assess(record, inputs);
@@ -258,8 +267,8 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
 
   return {
     noteIdle(thread) {
-      if (disposed || thread.parentThreadId !== null) return;
-      void scheduleFor(thread.id, bump(thread.id));
+      if (disposed) return;
+      void scheduleFor(thread.id, thread.parentThreadId, thread.originPluginId ?? null, bump(thread.id));
     },
     noteActive(threadId) { stop(threadId); publish(threadId); },
     notePlanChange(threadId) { stop(threadId); },
@@ -278,11 +287,14 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
       try { bars = await options.readBars(threadId); } catch { /* unknown open count */ }
       const status = statusOf(record, { enabled: config.enabled, maxAttempts: config.maxAttempts,
         dueAt: timers.get(threadId)?.dueAt ?? null, open: openPlans(bars).length });
-      // A running thread has nothing to report: the pause or countdown is for
-      // the moment it is idle again.
-      let threadStatus: string | null = null;
-      try { threadStatus = (await bb.sdk.threads.get({ threadId })).status; } catch { /* unknown: keep the status */ }
-      if (threadStatus !== null && threadStatus !== "idle") return { ...status, phase: "idle", dueAt: null, reason: null };
+      // A running thread, a workflow step or a subthread with checks off has
+      // nothing to report: the pause or countdown is for a checked thread.
+      let thread: Awaited<ReturnType<typeof bb.sdk.threads.get>> | null = null;
+      try { thread = await bb.sdk.threads.get({ threadId }); } catch { /* unknown: keep the status */ }
+      if (thread !== null && (thread.status !== "idle" || isWorkflowThread(thread) ||
+          (thread.parentThreadId !== null && !config.subthreads))) {
+        return { ...status, phase: "idle", dueAt: null, reason: null };
+      }
       return status;
     },
     admit(context) {

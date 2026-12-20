@@ -135,6 +135,11 @@ export default async function plugin(bb: BbPluginApi) {
       description: "After this many check-ins with no plan change and no new message, checking pauses until the plan or the conversation changes. Bounded to 1-5.",
       default: 2,
     },
+    softNudgeSubthreads: {
+      type: "boolean", label: "Check subthreads too",
+      description: "Run soft check-ins in subthreads as well, not only in top-level threads. Workflow step threads are never checked. Off restores the root-only behaviour.",
+      default: true,
+    },
     isolateClaude: {
       type: "boolean", label: "Isolate Claude Desktop progress",
       description: "Disable the original zycck progress plugin only in BB's Claude processes. Desktop settings stay unchanged. Applies to new sessions.",
@@ -384,7 +389,8 @@ export default async function plugin(bb: BbPluginApi) {
     bb,
     config: async () => {
       const config = await settings.get();
-      return { enabled: config.softNudges, delaySeconds: config.softNudgeDelaySeconds, maxAttempts: config.softNudgeMaxAttempts };
+      return { enabled: config.softNudges, delaySeconds: config.softNudgeDelaySeconds, maxAttempts: config.softNudgeMaxAttempts,
+        subthreads: config.softNudgeSubthreads };
     },
     readBars,
     writeBars,

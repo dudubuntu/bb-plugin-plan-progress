@@ -21,6 +21,7 @@ const bar = (id, steps, state = "running", extra = {}) => ({
 });
 
 const inputs = (over = {}) => ({ now: 1000, enabled: true, maxAttempts: 2, threadIdle: true,
+  subthreadAllowed: true, workflowOwned: false,
   queuedMessages: 0, pendingInteractions: 0, runningChildren: 0,
   lastHumanAt: null, lastManualStopAt: null, bars: [], ...over });
 
@@ -58,6 +59,20 @@ test("the repair re-checks the fresh bars: a newer state is never overwritten", 
   assert.equal(repairBars([bar("a", ["done"], "done")], ["a"], 10), null);
   assert.equal(repairBars([bar("a", ["active"], "running")], ["a"], 10), null);
   assert.equal(repairBars([bar("a", ["done"], "running", { hidden: "manual" })], ["b"], 10), null);
+});
+
+test("a subthread is checked like a root; workflow steps and subthreads-off are not", () => {
+  const bars = [bar("a", ["active", "pending"])];
+  // a subthread with check-ins on: same decision as a root
+  assert.equal(assess(emptyRecord(), inputs({ bars })).kind, "nudge");
+  // workflow-owned: no message, and not even the stale-bar repair
+  const workflow = assess(emptyRecord(), inputs({ bars: [bar("a", ["done"], "running")], workflowOwned: true }));
+  assert.equal(workflow.kind, "idle");
+  assert.equal(workflow.reason, "workflow");
+  // subthreads turned off: nothing happens there
+  const off = assess(emptyRecord(), inputs({ bars, subthreadAllowed: false }));
+  assert.equal(off.kind, "idle");
+  assert.equal(off.reason, "subthread");
 });
 
 test("questions and errors block the check-in", () => {
@@ -150,9 +165,9 @@ test("disabled is off; the status only shows a pause while a plan is open", () =
 });
 
 test("settings are clamped and saved state is read defensively", () => {
-  assert.deepEqual(normalizeConfig({ enabled: false, delaySeconds: -5, maxAttempts: 99 }),
-    { enabled: false, delaySeconds: 0, maxAttempts: 5 });
-  assert.deepEqual(normalizeConfig(undefined), { enabled: true, delaySeconds: 15, maxAttempts: 2 });
+  assert.deepEqual(normalizeConfig({ enabled: false, delaySeconds: -5, maxAttempts: 99, subthreads: false }),
+    { enabled: false, delaySeconds: 0, maxAttempts: 5, subthreads: false });
+  assert.deepEqual(normalizeConfig(undefined), { enabled: true, delaySeconds: 15, maxAttempts: 2, subthreads: true });
   assert.deepEqual(normalizeRecord(undefined), emptyRecord());
   assert.deepEqual(normalizeRecord({ attempts: -3, paused: { reason: "nope", at: 2 } }),
     { ...emptyRecord() });

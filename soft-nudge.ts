@@ -19,12 +19,14 @@ export const SOFT_NUDGE_PROMPT =
   "Before you stop: re-read your plan and what you did. If a step is unfinished, continue it and keep the plan updated. " +
   "If everything is done, mark the plan done. If you are waiting on me, say exactly what you need.";
 
-export const SOFT_NUDGE_DEFAULTS = { delaySeconds: 15, maxAttempts: 2, enabled: true } as const;
+export const SOFT_NUDGE_DEFAULTS = { delaySeconds: 15, maxAttempts: 2, enabled: true, subthreads: true } as const;
 
 export interface SoftNudgeConfig {
   enabled: boolean;
   delaySeconds: number;
   maxAttempts: number;
+  /** Check-ins in subthreads too; off restores the root-only behaviour. */
+  subthreads: boolean;
 }
 
 const clamp = (value: number, min: number, max: number): number =>
@@ -36,7 +38,20 @@ export function normalizeConfig(config: Partial<SoftNudgeConfig> | null | undefi
     enabled: config?.enabled !== false,
     delaySeconds: clamp(config?.delaySeconds ?? SOFT_NUDGE_DEFAULTS.delaySeconds, 0, 300),
     maxAttempts: clamp(config?.maxAttempts ?? SOFT_NUDGE_DEFAULTS.maxAttempts, 1, 5),
+    subthreads: config?.subthreads !== false,
   };
+}
+
+/** BB's workflows plugin runs each agent step as its own thread. */
+export const WORKFLOWS_PLUGIN_ID = "workflows";
+
+/**
+ * A thread started as a workflow step. The workflows plugin creates these,
+ * and `lifecycleOwnerThreadId` names the thread that started the run (as in
+ * Nudger's running-work.ts); `originPluginId` is the public discriminator.
+ */
+export function isWorkflowThread(thread: { originPluginId?: string | null }): boolean {
+  return thread.originPluginId === WORKFLOWS_PLUGIN_ID;
 }
 
 export type SoftNudgePhase = "idle" | "waiting" | "paused" | "off";
@@ -147,6 +162,10 @@ export interface SoftNudgeInputs {
   maxAttempts: number;
   /** A fresh `threads.get` says the thread is idle. */
   threadIdle: boolean;
+  /** False for a subthread while subthread check-ins are off. */
+  subthreadAllowed: boolean;
+  /** The thread is a workflow step; its endings belong to the workflow run. */
+  workflowOwned: boolean;
   queuedMessages: number;
   pendingInteractions: number;
   /** Running child agents or descendant threads. */
@@ -158,7 +177,7 @@ export interface SoftNudgeInputs {
   bars: Bar[];
 }
 
-export type SoftNudgeIdleReason = "none" | "needs_input" | "error" | "busy" | "not_idle";
+export type SoftNudgeIdleReason = "none" | "needs_input" | "error" | "busy" | "not_idle" | "workflow" | "subthread";
 
 export type SoftNudgeDecision =
   | { kind: "off"; record: SoftNudgeRecord; status: SoftNudgeStatus }
@@ -191,6 +210,10 @@ export function assess(record: SoftNudgeRecord, inputs: SoftNudgeInputs): SoftNu
     ({ phase, dueAt: null, attempts: next.attempts, maxAttempts, reason, open: open.length });
 
   if (!inputs.enabled) return { kind: "off", record: next, status: status("off", null) };
+  // Workflow steps are driven by the workflow run, and a subthread check is
+  // optional: neither is a place to start a turn of our own.
+  if (inputs.workflowOwned) return { kind: "idle", record: next, status: status("idle", null), reason: "workflow" };
+  if (!inputs.subthreadAllowed) return { kind: "idle", record: next, status: status("idle", null), reason: "subthread" };
   // A question or an error is the model's own end state: never talk over it.
   if (visibleBars(inputs.bars).some((bar) => bar.state === "needs_input")) {
     return { kind: "idle", record: next, status: status("idle", null), reason: "needs_input" };

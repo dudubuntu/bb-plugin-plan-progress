@@ -92,9 +92,23 @@ Claude Desktop's GUI was not driven in these checks: the native
 plugin list confirms enabled in an ordinary launch, disabled in the BB launch,
 with the settings file unchanged.
 
+### 0.7.1: check-ins in subthreads
+
+Soft check-ins now run in subthreads too (`softNudgeSubthreads`, on by
+default; off restores the root-only behaviour of 0.7.0). Threads that BB's
+`workflows` plugin runs as workflow steps are never checked: their endings
+belong to the workflow run, which messages the thread that started it.
+`ThreadResponse` exposes `originPluginId` and `lifecycleOwnerThreadId`; as in
+Nudger's running-work.ts, a workflow step is a thread created by the
+`workflows` plugin whose `lifecycleOwnerThreadId` names the thread that
+started the run. Ordinary
+delegated subthreads that merely have a lifecycle owner are still checked. A
+thread nested under a workflow step is not recognised as workflow work by
+this direct check.
+
 ### 0.7.0: soft check-ins
 
-When a root turn ends while a visible plan is still open, the plugin waits
+When a turn ends while a visible plan is still open, the plugin waits
 15 seconds (setting) and then, if the thread is still quiet, sends one short
 agent-only message: re-check the plan and what was done, continue an unfinished
 step, mark the plan done, or say exactly what the agent waits on. It is not a
@@ -298,6 +312,7 @@ Configuration. Or from a terminal: `bb plugin config plan-progress set <key> <va
 | Soft check-in after an idle turn with an open plan | `softNudges` | on |
 | Quiet time before a check-in, in seconds | `softNudgeDelaySeconds` | 15 |
 | Check-ins in a row before pausing | `softNudgeMaxAttempts` | 2 |
+| Check subthreads as well (workflow steps are never checked) | `softNudgeSubthreads` | on |
 | Auto-close: hide finished plans; restore from Hidden plans | `autoClose` | on |
 | Stays for: 10, 30 or 60 s before it leaves | `autoCloseSeconds` | 30 |
 | Answer speed: ≈ tok/s in the message box | `speed` | on |

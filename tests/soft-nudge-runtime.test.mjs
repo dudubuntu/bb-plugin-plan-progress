@@ -17,13 +17,14 @@ const waitFor = async (condition, what = "condition", ms = 2000) => {
   }
 };
 
-function harness({ bars = [], thread = {}, events = [], onSend } = {}) {
+function harness({ bars = [], thread = {}, events = [], settings = {}, onSend } = {}) {
   const kv = new Map();
   const sent = [];
   const admissions = [];
   const published = [];
   const lanes = new Map();
-  const current = { id: "t1", parentThreadId: null, archivedAt: null, deletedAt: null, status: "idle",
+  const current = { id: "t1", parentThreadId: null, originPluginId: null, lifecycleOwnerThreadId: null,
+    archivedAt: null, deletedAt: null, status: "idle",
     queuedMessageCount: 0, activeBackgroundAgentCount: 0, ...thread };
   let storedBars = bars;
   let soft;
@@ -56,7 +57,7 @@ function harness({ bars = [], thread = {}, events = [], onSend } = {}) {
     } },
   };
   soft = createSoftNudge({ bb,
-    config: async () => ({ enabled: true, delaySeconds: 0, maxAttempts: 2 }),
+    config: async () => ({ enabled: true, delaySeconds: 0, maxAttempts: 2, subthreads: true, ...settings }),
     readBars: async () => storedBars,
     writeBars: async (_threadId, next) => { storedBars = next; },
     serial: (threadId, task) => {
@@ -172,4 +173,31 @@ test("all steps done but the bar still running is repaired to done without a mes
   await waitFor(() => h.bars()[0].state === "done", "the repair");
   assert.equal(h.sent.length, 0);
   assert.equal(typeof h.bars()[0].endedAt, "number");
+});
+
+test("a subthread is checked too", async () => {
+  const h = harness({ bars: [bar("a", ["active"])], thread: { id: "child", parentThreadId: "root" } });
+  h.soft.noteIdle(h.current);
+  await waitFor(() => h.sent.length === 1, "the subthread check-in");
+});
+
+test("a workflow step thread is never checked", async () => {
+  const h = harness({ bars: [bar("a", ["active"])],
+    thread: { id: "step", parentThreadId: "owner", originPluginId: "workflows", lifecycleOwnerThreadId: "owner" } });
+  h.soft.noteIdle(h.current);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(h.sent.length, 0);
+  assert.equal((await h.soft.status("step")).phase, "idle");
+});
+
+test("subthreads can be turned off, keeping the root behaviour", async () => {
+  const h = harness({ bars: [bar("a", ["active"])], settings: { subthreads: false },
+    thread: { id: "child", parentThreadId: "root" } });
+  h.soft.noteIdle(h.current);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(h.sent.length, 0);
+  // the root still works with the same setting
+  const root = harness({ bars: [bar("a", ["active"])], settings: { subthreads: false } });
+  root.soft.noteIdle(root.current);
+  await waitFor(() => root.sent.length === 1, "the root check-in");
 });
