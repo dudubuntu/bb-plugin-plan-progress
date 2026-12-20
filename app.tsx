@@ -883,7 +883,7 @@ function Banner() {
   // The native composer row's meta text (agents count, duration): quiet, tabular, never bold.
   const meta = "shrink-0 text-2xs tabular-nums text-subtle-foreground";
   return (
-    <div className="pp-banner relative mx-1.5 mb-1 flex min-h-0 flex-col rounded-lg border border-border bg-surface-raised-solid">
+    <div className="pp-banner relative mb-1 flex min-h-0 flex-col rounded-lg border border-border bg-surface-raised-solid">
       <style>{STYLE}{BANNER_STYLE}</style>
       {warning && <div role="status" className="px-3 py-2 text-sm text-amber-700 dark:text-amber-400">{warning}</div>}
       {failure?.threadId === threadId && <div role="alert" className="px-3 py-2 text-sm text-red-500">{failure.text}</div>}
@@ -900,9 +900,10 @@ function Banner() {
         {errors > 0 && <span className={meta} style={{ color: STATE_COLOR.error }}>{errors} {errors === 1 ? "error" : "errors"}</span>}
         {collapsed && hidden.length > 0 && <span className={meta}>{hidden.length} hidden</span>}
         {collapsed && shownAgents.length > 0 && <span className={meta}>Thread agents · {shownAgents.length} · {shownAgents.filter(a => a.state === "running").length} running · {shownAgents.filter(a => a.state === "error").length} errors · {shownAgents.filter(a => a.state === "unknown").length} unknown</span>}
+        {approvals.count > 0 && <span className={meta}>{approvals.count} approval {approvals.count === 1 ? "request" : "requests"}</span>}
         <span className="ml-auto mr-px flex w-6 shrink-0 items-center justify-center"><Chevron open={!collapsed} /></span>
       </button>
-      {(approvals.count > 0 || approvals.incomplete) && <div role="status" className="px-3 py-1 text-xs text-amber-700 dark:text-amber-400">{approvals.count} open approval {approvals.count === 1 ? "request" : "requests"} in this thread and its direct children{approvals.incomplete ? " · some approvals could not be checked" : ""}</div>}
+      {!collapsed && (approvals.count > 0 || approvals.incomplete) && <div role="status" className="border-b border-border/60 px-3 py-1 text-xs text-amber-700 dark:text-amber-400">{approvals.count} open approval {approvals.count === 1 ? "request" : "requests"} in this thread and its direct children{approvals.incomplete ? " · some approvals could not be checked" : ""}</div>}
       {!collapsed && shownAgents.length > 0 && <AgentStrips agents={allAgents} now={now} effects={options.effects} threadId={threadId} />}
       {!collapsed && <div id={controls}>
         <div className="divide-y divide-border/60">
