@@ -92,6 +92,16 @@ Claude Desktop's GUI was not driven in these checks: the native
 plugin list confirms enabled in an ordinary launch, disabled in the BB launch,
 with the settings file unchanged.
 
+### 0.7.2: the check-in carries the plan
+
+A soft check-in now includes the state of the open plans, so it still works
+after a compaction or a very long turn where the model may not remember the
+plan: each visible running plan's title, its done counter, and only the open
+steps (pending, active, error) with their statuses, the active step first. At
+most 3 plans, 12 steps per plan and 40 lines, with "…and N more" beyond that;
+a plan without steps says "no steps recorded". Hidden and finished plans are
+left out.
+
 ### 0.7.1: check-ins in subthreads
 
 Soft check-ins now run in subthreads too (`softNudgeSubthreads`, on by

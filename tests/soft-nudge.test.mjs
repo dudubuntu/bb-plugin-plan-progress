@@ -9,7 +9,7 @@ import {
   openPlans,
   planSignature,
   repairBars,
-  SOFT_NUDGE_PROMPT,
+  softNudgePrompt,
   statusOf,
 } from "../soft-nudge.ts";
 
@@ -174,9 +174,56 @@ test("settings are clamped and saved state is read defensively", () => {
   assert.deepEqual(normalizeRecord("garbage"), emptyRecord());
 });
 
-test("the prompt is agent-only in spirit: no ids, and it asks for one of three endings", () => {
-  assert.doesNotMatch(SOFT_NUDGE_PROMPT, /thread|BB\/|plan_progress/i);
-  assert.match(SOFT_NUDGE_PROMPT, /unfinished/);
-  assert.match(SOFT_NUDGE_PROMPT, /mark the plan done/);
-  assert.match(SOFT_NUDGE_PROMPT, /waiting on me/);
+test("the prompt asks for one of three endings and names no ids", () => {
+  const prompt = softNudgePrompt([bar("a", ["active"])]);
+  assert.doesNotMatch(prompt, /threadId|BB\/|plan_progress/i);
+  assert.match(prompt, /unfinished/);
+  assert.match(prompt, /mark the plan done/);
+  assert.match(prompt, /waiting on me/);
+});
+
+test("one plan: title, done counter, open steps only, active first", () => {
+  const prompt = softNudgePrompt([bar("auth", ["done", "pending", "active", "error"])]);
+  assert.match(prompt, /^Before stopping: re-read your plan and what you did\./);
+  assert.match(prompt, /Open plan: auth - 1\/4 steps done\. Open steps:/);
+  // the finished first step is counted, not listed
+  assert.doesNotMatch(prompt, /auth-0/);
+  const line = prompt.split("\n").find((row) => row.startsWith("Open plan:"));
+  assert.match(line, /\[Stage\] auth-2 \(active\); \[Stage\] auth-3 \(error\); \[Stage\] auth-1 \(pending\)\.$/);
+});
+
+test("several plans, at most three, then a count of the rest", () => {
+  const prompt = softNudgePrompt([bar("a", ["active"]), bar("b", ["pending"]), bar("c", ["active"]), bar("d", ["active"])]);
+  for (const id of ["a", "b", "c"]) assert.match(prompt, new RegExp(`Open plan: ${id} `));
+  assert.doesNotMatch(prompt, /Open plan: d /);
+  assert.match(prompt, /…and 1 more open plan\./);
+  assert.ok(prompt.split("\n").length <= 40);
+});
+
+test("only running, visible plans are described", () => {
+  const prompt = softNudgePrompt([
+    bar("done", ["done"], "done"),
+    bar("hidden", ["active"], "running", { hidden: "manual" }),
+    bar("asked", ["active"], "needs_input"),
+    bar("live", ["active"]),
+  ]);
+  assert.match(prompt, /Open plan: live /);
+  for (const id of ["done", "hidden", "asked"]) assert.doesNotMatch(prompt, new RegExp(`Open plan: ${id} `));
+});
+
+test("a plan without steps says so", () => {
+  assert.match(softNudgePrompt([bar("empty", [])]), /Open plan: empty - no steps recorded\./);
+});
+
+test("open steps are capped per plan, and a long list is cut with a count", () => {
+  const many = bar("many", Array.from({ length: 20 }, () => "pending"));
+  const prompt = softNudgePrompt([many]);
+  assert.match(prompt, /…and 8 more steps/);
+  // 12 listed, 8 left
+  assert.equal((prompt.match(/\(pending\)/g) ?? []).length, 12);
+  const long = { id: "long", title: "Long", kind: "plan", state: "running", createdAt: 1, updatedAt: 1,
+    stages: [{ name: "S", steps: Array.from({ length: 20 }, (_, i) => ({ title: `step ${i} ${"x".repeat(100)}`, status: "pending" })) }] };
+  const cut = softNudgePrompt([long]);
+  assert.match(cut, /…and \d+ more steps/);
+  assert.ok(cut.split("\n").every((line) => line.length < 700));
 });

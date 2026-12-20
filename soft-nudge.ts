@@ -7,7 +7,7 @@
 // the situation changed: a human request, a real plan change (step statuses or
 // a bar's state, not a note or a timestamp), or a human message after a manual
 // Stop. A restart therefore cannot spam a thread with check-ins.
-import { allSteps, isFinished, type Bar } from "./engine.ts";
+import { allSteps, counts, isFinished, type Bar, type Step } from "./engine.ts";
 
 /** Realtime channel: payload `{ threadId }` when a check-in is scheduled, cancelled or sent. */
 export const SOFT_NUDGE_CHANGED = "soft-nudge-changed";
@@ -15,9 +15,58 @@ export const SOFT_NUDGE_KEY_PREFIX = "soft-nudge:v1:";
 export const softNudgeKey = (threadId: string): string => `${SOFT_NUDGE_KEY_PREFIX}${threadId}`;
 
 /** Agent-only, so it never reads as a human message, and without ids: the model sees its own thread. */
-export const SOFT_NUDGE_PROMPT =
-  "Before you stop: re-read your plan and what you did. If a step is unfinished, continue it and keep the plan updated. " +
-  "If everything is done, mark the plan done. If you are waiting on me, say exactly what you need.";
+export const SOFT_NUDGE_HEADER = "Before stopping: re-read your plan and what you did.";
+export const SOFT_NUDGE_FOOTER =
+  "If a step is unfinished, continue it and keep the plan updated. If everything is done, mark the plan done. " +
+  "If you are waiting on me, say exactly what you need.";
+
+/** Bounds on the plan state carried by one check-in. */
+export const SOFT_NUDGE_PROMPT_LIMITS = { plans: 3, stepsPerPlan: 12, lines: 40, planChars: 600 } as const;
+
+const oneLine = (text: string, max: number): string =>
+  text.replace(/\s+/g, " ").trim().slice(0, max).trimEnd();
+
+/**
+ * The check-in text with the open plans' state in it: after a compaction or a
+ * very long turn the model may not remember the plan, so the message repeats
+ * what is still open. Finished steps are not listed, only counted.
+ */
+export function softNudgePrompt(bars: readonly Bar[]): string {
+  const running = visibleBars(bars).filter((bar) => bar.state === "running");
+  const shown = running.slice(0, SOFT_NUDGE_PROMPT_LIMITS.plans);
+  const lines = shown.map(planLine);
+  if (running.length > shown.length) lines.push(`…and ${running.length - shown.length} more open plan${running.length - shown.length === 1 ? "" : "s"}.`);
+  // Header and footer always stay; the plan lines take the remaining budget.
+  const budget = Math.max(0, SOFT_NUDGE_PROMPT_LIMITS.lines - 2);
+  return [SOFT_NUDGE_HEADER, ...lines.slice(0, budget), SOFT_NUDGE_FOOTER].join("\n");
+}
+
+function planLine(bar: Bar): string {
+  const title = oneLine(bar.title, 80) || "Plan";
+  const steps = allSteps(bar);
+  if (steps.length === 0) return `Open plan: ${title} - no steps recorded.`;
+  const { done, total } = counts(bar);
+  const open: Array<{ stage: string; step: Step }> = [];
+  for (const stage of bar.stages) {
+    for (const step of stage.steps) if (!isFinished(step.status)) open.push({ stage: stage.name, step });
+  }
+  // The active step first, then errors, then the rest in plan order: the
+  // active step survives truncation.
+  const rank = (step: Step): number => step.status === "active" ? 0 : step.status === "error" ? 1 : 2;
+  open.sort((a, b) => rank(a.step) - rank(b.step));
+  const listed: string[] = [];
+  let length = 0;
+  for (const { stage, step } of open) {
+    if (listed.length >= SOFT_NUDGE_PROMPT_LIMITS.stepsPerPlan) break;
+    const text = `${stage === "" ? "" : `[${oneLine(stage, 40)}] `}${oneLine(step.title, 80)} (${step.status})`;
+    if (listed.length > 0 && length + text.length > SOFT_NUDGE_PROMPT_LIMITS.planChars) break;
+    listed.push(text);
+    length += text.length + 2;
+  }
+  const more = open.length - listed.length;
+  const list = listed.length === 0 ? "none" : listed.join("; ") + (more > 0 ? `; …and ${more} more step${more === 1 ? "" : "s"}` : "");
+  return `Open plan: ${title} - ${done}/${total} steps done. Open steps: ${list}.`;
+}
 
 export const SOFT_NUDGE_DEFAULTS = { delaySeconds: 15, maxAttempts: 2, enabled: true, subthreads: true } as const;
 

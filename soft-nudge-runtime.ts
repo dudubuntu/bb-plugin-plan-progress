@@ -15,7 +15,7 @@ import {
   openPlans,
   repairBars,
   SOFT_NUDGE_CHANGED,
-  SOFT_NUDGE_PROMPT,
+  softNudgePrompt,
   softNudgeKey,
   statusOf,
   visibleBars,
@@ -173,14 +173,14 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
     return { lastHumanAt: accepted.length > 0 ? Math.max(...accepted) : null, lastManualStopAt };
   }
 
-  async function send(threadId: string, signature: string, open: Bar[]): Promise<void> {
+  async function send(threadId: string, signature: string, bars: Bar[]): Promise<void> {
     const id = randomUUID();
     admittable.set(id, { threadId, until: Date.now() + 120_000 });
     try {
       const result = await bb.sdk.threads.send({
         threadId,
         mode: "start",
-        input: [{ type: "text", text: SOFT_NUDGE_PROMPT, mentions: [], visibility: "agent-only" }],
+        input: [{ type: "text", text: softNudgePrompt(bars), mentions: [], visibility: "agent-only" }],
         pluginSubmission: { pluginId: bb.pluginId, data: { softNudge: id } },
       });
       if (result.delivery === "queued") {
@@ -192,7 +192,7 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
         return;
       }
       const record = await load(threadId);
-      const bar = open[0];
+      const bar = openPlans(bars)[0];
       await persist(threadId, { ...record, attempts: record.attempts + 1, lastAttemptAt: Date.now(),
         signature, barId: bar?.id ?? null, barUpdatedAt: bar?.updatedAt ?? null, paused: null, lastSkip: null });
     } catch (error) {
@@ -261,7 +261,7 @@ export function createSoftNudge(options: SoftNudgeOptions): SoftNudge {
       decision = assess(decision.record, { ...inputs, bars: repaired });
     }
     if (JSON.stringify(decision.record) !== JSON.stringify(record)) await persist(threadId, decision.record);
-    if (decision.kind === "nudge" && !disposed) await send(threadId, decision.signature, openPlans(bars));
+    if (decision.kind === "nudge" && !disposed) await send(threadId, decision.signature, bars);
     publish(threadId);
   }
 

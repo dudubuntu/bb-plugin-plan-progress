@@ -77,6 +77,7 @@ test("an idle root thread with an open plan gets one agent-only check-in; attemp
   assert.equal(message.mode, "start");
   assert.equal(message.input[0].visibility, "agent-only");
   assert.match(message.input[0].text, /re-read your plan/);
+  assert.match(message.input[0].text, /Open plan: a - 0\/2 steps done/);
   await waitFor(() => h.kv.get(softNudgeKey("t1"))?.attempts === 1, "the saved attempt");
   assert.deepEqual(h.admissions, [{ action: "proceed" }]);
 });
