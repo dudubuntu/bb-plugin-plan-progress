@@ -33,6 +33,7 @@ import { SPEED_EVENT_TYPES, SpeedMeter, speedLabel, type Speed, type SpeedEvent 
 import { cn } from "@/lib/utils";
 import { dueToHide, orderedPlans, VISIBLE_PLANS } from "./presentation";
 import { DIAGNOSTICS_CHANGED, type ProgressDiagnostic } from "./diagnostics";
+import { openPlans, SOFT_NUDGE_CHANGED, type SoftNudgeStatus } from "./soft-nudge";
 
 // ---------- data ----------
 
@@ -133,6 +134,25 @@ function useApprovals(threadId: string | null): { count: number; incomplete: boo
     if ((payload as {threadId?: unknown} | null)?.threadId === threadId) refetch();
   });
   return loaded?.threadId === threadId ? loaded : { count: 0, incomplete: true };
+}
+
+/** The soft check-in's short state: a countdown, or why checking stopped. */
+function useSoftNudge(threadId: string | null): SoftNudgeStatus | null {
+  const rpc = useRpc<typeof rpcContract>();
+  const [loaded, setLoaded] = useState<{threadId: string; status: SoftNudgeStatus} | null>(null);
+  const latest = useRef(0);
+  const refetch = useCallback(() => {
+    const ticket = ++latest.current;
+    if (!threadId) return;
+    void rpc.call("softNudge_get", { threadId }).then(result => {
+      if (ticket === latest.current) setLoaded({ threadId, status: result.status });
+    }, () => undefined);
+  }, [rpc, threadId]);
+  useEffect(() => { refetch(); return () => { latest.current++; }; }, [refetch]);
+  useRealtime(SOFT_NUDGE_CHANGED, payload => {
+    if ((payload as {threadId?: unknown} | null)?.threadId === threadId) refetch();
+  });
+  return loaded?.threadId === threadId ? loaded.status : null;
 }
 
 interface Options {
@@ -815,6 +835,7 @@ function Banner() {
   const warning = useProgressWarning(threadId);
   const { agents: allAgents, known: agentsKnown } = useAgents(threadId);
   const approvals = useApprovals(threadId);
+  const softNudge = useSoftNudge(threadId);
   const options = useOptions();
   const [collapsed, setCollapsed] = useCollapsed(threadId, true);
   // Keep the other view choices scoped too, without showing a previous thread's hidden list.
@@ -878,6 +899,11 @@ function Banner() {
   const needsInput = bars.filter(bar => bar.state === "needs_input").length;
   const errors = bars.filter(bar => bar.state === "error").length;
   const running = bars.filter(bar => bar.state === "running").length;
+  // Countdown to the next soft check-in, from the server's due time.
+  const checkIn = softNudge?.phase === "waiting" && softNudge.dueAt !== null
+    ? Math.max(0, Math.ceil((softNudge.dueAt - now) / 1000)) : null;
+  // A saved pause is only worth a line while a plan is still open.
+  const paused = softNudge?.phase === "paused" && openPlans(bars).length > 0;
   const controls = `pp-plans-${threadId}`;
   const textButton = "min-h-8 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground";
   // The native composer row's meta text (agents count, duration): quiet, tabular, never bold.
@@ -901,6 +927,8 @@ function Banner() {
         {collapsed && hidden.length > 0 && <span className={meta}>{hidden.length} hidden</span>}
         {collapsed && shownAgents.length > 0 && <span className={meta}>Thread agents · {shownAgents.length} · {shownAgents.filter(a => a.state === "running").length} running · {shownAgents.filter(a => a.state === "error").length} errors · {shownAgents.filter(a => a.state === "unknown").length} unknown</span>}
         {approvals.count > 0 && <span className={meta}>{approvals.count} approval {approvals.count === 1 ? "request" : "requests"}</span>}
+        {checkIn !== null && <span className={meta}>{checkIn > 0 ? `Checking in ${checkIn}s` : "Checking…"}{softNudge && softNudge.attempts > 0 ? ` · ${softNudge.attempts}/${softNudge.maxAttempts}` : ""}</span>}
+        {softNudge?.phase === "paused" && paused && <span className={meta}>{softNudge.reason === "limit" ? "Stopped checking" : "Paused after Stop"}</span>}
         <span className="ml-auto mr-px flex w-6 shrink-0 items-center justify-center"><Chevron open={!collapsed} /></span>
       </button>
       {!collapsed && (approvals.count > 0 || approvals.incomplete) && <div role="status" className="border-b border-border/60 px-3 py-1 text-xs text-amber-700 dark:text-amber-400">{approvals.count} open approval {approvals.count === 1 ? "request" : "requests"} in this thread and its direct children{approvals.incomplete ? " · some approvals could not be checked" : ""}</div>}

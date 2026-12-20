@@ -92,6 +92,24 @@ Claude Desktop's GUI was not driven in these checks: the native
 plugin list confirms enabled in an ordinary launch, disabled in the BB launch,
 with the settings file unchanged.
 
+### 0.7.0: soft check-ins
+
+When a root turn ends while a visible plan is still open, the plugin waits
+15 seconds (setting) and then, if the thread is still quiet, sends one short
+agent-only message: re-check the plan and what was done, continue an unfinished
+step, mark the plan done, or say exactly what the agent waits on. It is not a
+timer loop: a new message, a new run, a pending approval, a running child, a
+manual Stop or any plan change cancels the pending check, and every gate is
+re-read right before the send. If every step is already done but the bar still
+says running, the bar is repaired to done instead of nudging the model
+(auto-close then applies as usual). At most two check-ins in a row (setting)
+with no plan change and no new message; after that checking pauses until the
+plan or the conversation changes. The count and the last reason are kept per
+thread in plugin storage, so a restart does not start the count over. A
+question (`needs_input`) or an error bar blocks it. It uses the same
+`message.dispatch` checkpoint as other plugins, and its own message is admitted
+only while the thread is still idle, with nothing queued.
+
 ### 0.6.2: fix
 
 - The automatic reminder no longer arrives after a finished answer: it is sent
@@ -277,6 +295,9 @@ Configuration. Or from a terminal: `bb plugin config plan-progress set <key> <va
 | Session-only isolation of the original Claude mod | `isolateClaude` | on |
 | Optional absolute native Claude executable path on the host | `claudeExecutable` | empty: find on PATH |
 | One automatic progress reminder per active turn | `automaticReminders` | on |
+| Soft check-in after an idle turn with an open plan | `softNudges` | on |
+| Quiet time before a check-in, in seconds | `softNudgeDelaySeconds` | 15 |
+| Check-ins in a row before pausing | `softNudgeMaxAttempts` | 2 |
 | Auto-close: hide finished plans; restore from Hidden plans | `autoClose` | on |
 | Stays for: 10, 30 or 60 s before it leaves | `autoCloseSeconds` | 30 |
 | Answer speed: ≈ tok/s in the message box | `speed` | on |

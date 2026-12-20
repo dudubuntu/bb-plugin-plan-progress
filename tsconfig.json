@@ -30,6 +30,8 @@
     "app.tsx",
     "engine.ts",
     "agents.ts",
+    "soft-nudge.ts",
+    "soft-nudge-runtime.ts",
     "lib"
   ]
 }

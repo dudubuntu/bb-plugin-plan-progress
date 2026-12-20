@@ -20,7 +20,7 @@ Bars are stored per thread in the plugin's storage on your bb server. Nothing le
 
 ## Settings
 
-Settings → Plugins → Plan Progress → the gear at the top right: twinkling dots on or off, auto-close for finished bars after 10, 30 or 60 seconds, the answer speed on or off, and a short chime on a question, an error and the finish.
+Settings → Plugins → Plan Progress → the gear at the top right: twinkling dots on or off, soft check-ins after an idle turn with an open plan (delay and attempts), auto-close for finished bars after 10, 30 or 60 seconds, the answer speed on or off, and a short chime on a question, an error and the finish.
 
 ## Credits
 

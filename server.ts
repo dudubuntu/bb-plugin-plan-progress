@@ -24,6 +24,8 @@ import { acceptedHumanRequests, latestChildRun, backgroundEvidence, type Evidenc
 import { hostContract } from "./host-contract";
 import { advanceDiagnostic, isMainEvent, DIAGNOSTICS_CHANGED, NO_DIAGNOSTIC, type ProgressDiagnostic } from "./diagnostics";
 import { isCallStart, newReminderState, observeWork, releaseModeFor, type ReleaseMode, type ReminderState } from "./reminders";
+import { createSoftNudge } from "./soft-nudge-runtime";
+import type { SoftNudgeStatus } from "./soft-nudge";
 import { visibilityReason } from "./presentation";
 import { version as pluginVersion } from "./package.json";
 
@@ -54,6 +56,10 @@ export const rpcContract = defineRpcContract({
   bars_setVisibility: {
     input: z.object({ threadId: z.string().min(1), id: z.string().min(1), hidden: z.boolean(), endedAt: z.number().optional() }),
     output: z.object({ changed: z.boolean() }),
+  },
+  softNudge_get: {
+    input: z.object({ threadId: z.string().min(1) }),
+    output: z.object({ status: z.custom<SoftNudgeStatus>() }),
   },
 });
 
@@ -113,6 +119,21 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean", label: "Automatic progress reminders",
       description: "One attempt per observed root turn after 3 work calls without a bar or 6 without an update (once a bar exists, file reads are not counted). Sent only once the work goes on after that threshold (the provider shows it to the agent at the next boundary, so a reminder sent after the last call arrives after the answer; if the next call is the last and quick it still can): for Claude Code, Codex and OpenCode v2 when the next work call begins; for other providers (ACP, Pi, unknown) only between calls, after the next work call completes with no tool call running, since a message at a call's start can interrupt it there. Always after a fresh check that the turn is still running; a turn ending in the instant before delivery can still be restarted by it. Missing history can suppress it.",
       default: true,
+    },
+    softNudges: {
+      type: "boolean", label: "Soft check-ins",
+      description: "When a turn ends with a visible plan still open, one short agent-only check-in asks the model to continue the plan, close it, or say what it waits on. It waits out the delay, re-checks the thread right before sending, and pauses after a manual Stop until you write again.",
+      default: true,
+    },
+    softNudgeDelaySeconds: {
+      type: "number", label: "Check-in delay (seconds)",
+      description: "Quiet time after the turn ends before the check-in is sent. Anything new in the thread cancels it. Bounded to 0-300.",
+      default: 15,
+    },
+    softNudgeMaxAttempts: {
+      type: "number", label: "Check-ins in a row",
+      description: "After this many check-ins with no plan change and no new message, checking pauses until the plan or the conversation changes. Bounded to 1-5.",
+      default: 2,
     },
     isolateClaude: {
       type: "boolean", label: "Isolate Claude Desktop progress",
@@ -195,6 +216,7 @@ export default async function plugin(bb: BbPluginApi) {
   const live = (id: string) => !disposed && !deletedThreads.has(id);
   bb.onDispose(async () => {
     disposed = true;
+    softNudge.dispose();
     // Finish already-enqueued storage work before another generation starts.
     await Promise.allSettled([...queues.values()]);
   });
@@ -356,6 +378,21 @@ export default async function plugin(bb: BbPluginApi) {
     return run;
   }
 
+  // One check-in per idle turn: schedule after the delay, re-check every gate
+  // just before sending, and keep the attempt budget durable per thread.
+  const softNudge = createSoftNudge({
+    bb,
+    config: async () => {
+      const config = await settings.get();
+      return { enabled: config.softNudges, delaySeconds: config.softNudgeDelaySeconds, maxAttempts: config.softNudgeMaxAttempts };
+    },
+    readBars,
+    writeBars,
+    serial,
+  });
+  // Admission runs at the real dispatch moment, after our pre-send checks.
+  bb.experimental_hooks.on("message.dispatch", (context) => softNudge.admit(context));
+
   async function apply(threadId: string, op: Op, route: "native" | "cli" = "native"): Promise<{ ok: boolean; text: string }> {
     return serial(threadId, async () => {
       const result = applyOp(await readBars(threadId), op, Date.now());
@@ -365,6 +402,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       lastOperations.set(threadId, {at: Date.now(), route, ok: null});
       await writeBars(threadId, result.bars);
+      softNudge.notePlanChange(threadId);
       lastOperations.set(threadId, {at: Date.now(), route, ok: true});
       const ignored = unknownFields(op);
       diagnostics.set(threadId, { source: "bb", lastCallSeq: diagnostics.get(threadId)?.lastCallSeq ?? 0, warning: null });
@@ -434,7 +472,10 @@ export default async function plugin(bb: BbPluginApi) {
           changed = true;
           return result![0]!;
         });
-        if (changed) await writeBars(threadId, next);
+        if (changed) {
+          await writeBars(threadId, next);
+          softNudge.notePlanChange(threadId);
+        }
       });
     } catch (error) { bb.log.warn(`answer evidence read failed for ${threadId}: ${String(error)}`); }
   }
@@ -557,13 +598,16 @@ export default async function plugin(bb: BbPluginApi) {
   });
   bb.events.on("interaction.pending", ({ thread }) => {
     snapshots.delete(`${thread.id}:interactions`);
+    softNudge.noteInteraction(thread.id);
     bb.realtime.publish("approvals-changed", { threadId: thread.id });
     if (thread.parentThreadId) bb.realtime.publish("approvals-changed", { threadId: thread.parentThreadId });
   });
   bb.events.on("thread.idle", ({ thread }) => void refreshDiagnostic(thread.id));
   bb.events.on("thread.idle", ({ thread }) => { activeThreads.delete(thread.id); });
+  bb.events.on("thread.idle", ({ thread }) => softNudge.noteIdle(thread));
   bb.events.on("thread.failed", ({ thread }) => {
     activeThreads.delete(thread.id);
+    softNudge.noteActive(thread.id);
     invalidate(thread.id);
     if (observedAgentThreads.has(thread.id)) void refreshAgents(thread.id);
     if (thread.parentThreadId) { updateChild(thread.parentThreadId, thread); snapshots.delete(`${thread.parentThreadId}:agents`); void refreshAgents(thread.parentThreadId); } // the strip turns red
@@ -592,6 +636,7 @@ export default async function plugin(bb: BbPluginApi) {
     history.delete(thread.id);
     diagnosticDirty.delete(thread.id);
     lastOperations.delete(thread.id);
+    softNudge.noteDeleted(thread.id);
     void serial(thread.id, async () => {
       await bb.storage.kv.delete(reminderKey(thread.id));
       await writeBars(thread.id, []);
@@ -601,6 +646,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.active", ({ thread }) => {
     rememberProvider(thread);
     activeThreads.add(thread.id);
+    softNudge.noteActive(thread.id);
     void refreshDiagnostic(thread.id, true);
   });
 
@@ -631,6 +677,7 @@ export default async function plugin(bb: BbPluginApi) {
       history: {...(history.get(threadId) ?? {fromSeq: null, throughSeq: 0, initialWindowLimited: true, caughtUp: false, readFailed: true}),
         scope: "recent-window", initialLimit: 100, incrementalLimit: 500},
       snapshotAt: now, settings: {autoClose: config.autoClose, autoCloseSeconds: config.autoCloseSeconds},
+      softNudge: await softNudge.status(threadId),
       plans: bars.map(bar => ({id: bar.id, state: bar.state, updatedAt: bar.updatedAt,
         done: allSteps(bar).filter(step => step.status === "done" || step.status === "skipped").length,
         total: allSteps(bar).length,
@@ -689,6 +736,7 @@ export default async function plugin(bb: BbPluginApi) {
         const bars = await readBars(threadId);
         if (!bars.some(bar => bar.id === id)) return { removed: false };
         await writeBars(threadId, bars.map(bar => bar.id === id ? setVisibility(bar, true) : bar));
+        softNudge.notePlanChange(threadId);
         return { removed: true };
       }),
     bars_setVisibility: ({ threadId, id, hidden, endedAt }) =>
@@ -701,9 +749,13 @@ export default async function plugin(bb: BbPluginApi) {
           changed = updated !== bar;
           return updated;
         });
-        if (changed) await writeBars(threadId, next);
+        if (changed) {
+          await writeBars(threadId, next);
+          softNudge.notePlanChange(threadId);
+        }
         return { changed };
       }),
+    softNudge_get: async ({ threadId }) => ({ status: await softNudge.status(threadId) }),
   });
 
   const usage = [
@@ -777,6 +829,7 @@ export default async function plugin(bb: BbPluginApi) {
             `BB/${threadId}: ${report.bars} bars; provider: ${report.providerId ?? "unknown"}; thread: ${report.threadStatus ?? "unknown"}; last route: ${report.source ?? "no recognized call"}.\n` +
             `${report.warning ?? "No detected tool collision (not proof the tool is available)."}\n` +
             `Reminder: ${report.reminder.delivery}; history: recent window (earlier history may be absent), ${report.history.readFailed ? "read failed" : report.history.caughtUp ? "caught up" : "incomplete"}.\n` +
+            `Soft check-in: ${report.softNudge.phase}${report.softNudge.reason ? ` (${report.softNudge.reason})` : ""}; ${report.softNudge.attempts}/${report.softNudge.maxAttempts} in a row; ${report.softNudge.open} open plan(s).\n` +
             report.plans.map(plan => `${plan.id}: ${plan.state}; ${plan.done}/${plan.total} steps; ${plan.visibility}`).join("\n") +
             "\nAuto-hide conditions describe a server snapshot, not visibility in a particular browser. Use --json for evidence and limits." };
         }
@@ -826,6 +879,7 @@ export default async function plugin(bb: BbPluginApi) {
         }
         case "clear":
           await serial(threadId, () => writeBars(threadId, []));
+          softNudge.notePlanChange(threadId);
           return { exitCode: 0, stdout: "Cleared." };
       }
       return { exitCode: 1, stderr: usage };
